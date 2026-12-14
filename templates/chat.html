@@ -1,0 +1,594 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PulseChat</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+  <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+</head>
+
+<body
+    class="chat-page"
+    data-user-id="{{ current_user.id }}"
+    data-username="{{ current_user.username }}"
+>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="sidebar-top">
+        <div class="brand"><span class="brand-mark small">P</span><span>PulseChat</span></div>
+        <div class="sidebar-top-actions">
+          <button type="button" class="icon-button" id="quick-sound-btn" title="Toggle sound" aria-label="Toggle sound">{% if notif_pref and notif_pref.sound_enabled and not notif_pref.mute_all %}🔔{% else %}🔕{% endif %}</button>
+          <form method="post" action="{{ url_for('logout') }}"><button class="icon-button" title="Sign out"
+              aria-label="Sign out">↪</button></form>
+        </div>
+      </div>
+      <div class="profile" id="sidebar-profile-card">
+        <div class="avatar profile-avatar" id="current-user-avatar" title="View profile">
+          {% if current_user.profile_picture %}
+            <img src="{{ url_for('get_user_avatar', user_id=current_user.id) }}" alt="{{ current_user.username }}" class="avatar-img">
+          {% else %}
+            {{ (current_user.display_name or current_user.username)[0]|upper }}
+          {% endif %}
+        </div>
+        <div class="profile-info-block" id="current-user-info-block" title="View profile">
+          <strong id="current-user-name">{{ current_user.display_name or current_user.username }}</strong>
+          <small id="current-user-status">{{ current_user.status_message or 'Available' }}</small>
+        </div>
+        <button type="button" class="icon-button edit-profile-btn" id="open-profile-settings" title="Profile Settings" aria-label="Profile Settings">⚙️</button>
+      </div>
+
+      <!-- Search Messages -->
+      <div class="sidebar-search">
+        <div class="search-input-wrapper">
+          <span class="search-icon">🔍</span>
+          <input type="text" id="conversation-search-input" placeholder="Search messages..." autocomplete="off">
+          <button type="button" id="clear-search-btn" class="clear-search-btn" hidden title="Clear search">×</button>
+        </div>
+        <div id="search-results-panel" class="search-results-panel" hidden>
+          <div class="search-results-header">
+            <span id="search-results-count">Search Results</span>
+            <button type="button" id="close-search-results" class="close-search-btn">×</button>
+          </div>
+          <div id="search-results-list" class="search-results-list"></div>
+        </div>
+      </div>
+
+      <!-- Scrollable Conversation Lists -->
+      <div class="sidebar-conversations" id="sidebar-conversations">
+        <!-- Pinned Conversations -->
+        <div id="pinned-section" class="pinned-section" {% if not pinned_users and not pinned_groups %}hidden{% endif %}>
+        <div class="section-heading"><span>📌 PINNED</span></div>
+        <nav id="pinned-list">
+          {% for user in pinned_users %}
+            {% set pref = pref_map.get(('user', user.id)) %}
+            {% set unread = unread_counts.get(('user', user.id), 0) %}
+            <button class="conversation" data-kind="user" data-id="{{ user.id }}" data-name="{{ user.username }}" data-display-name="{{ user.display_name or user.username }}" data-pinned="true" data-muted="{{ 'true' if pref and pref.is_muted else 'false' }}">
+              <span class="avatar user-avatar" data-user-id="{{ user.id }}">
+                {% if user.profile_picture %}
+                  <img src="{{ url_for('get_user_avatar', user_id=user.id) }}" alt="{{ user.username }}" class="avatar-img">
+                {% else %}
+                  {{ (user.display_name or user.username)[0]|upper }}
+                {% endif %}
+              </span>
+              <span class="conversation-name">{{ user.display_name or user.username }}</span>
+              <span class="pin-badge" title="Pinned">📌</span>
+              <span class="mute-indicator" id="mute-user-{{ user.id }}" {% if not pref or not pref.is_muted %}hidden{% endif %} title="Muted">🔇</span>
+              <span class="unread-badge" id="unread-user-{{ user.id }}" {% if unread <= 0 %}hidden{% endif %}>{{ unread if unread < 100 else '99+' }}</span>
+              <span class="presence" id="presence-{{ user.id }}">○</span>
+              <span class="conv-menu-trigger" data-kind="user" data-id="{{ user.id }}" title="Conversation options">⋮</span>
+            </button>
+          {% endfor %}
+          {% for group in pinned_groups %}
+            {% set pref = pref_map.get(('group', group.id)) %}
+            {% set unread = unread_counts.get(('group', group.id), 0) %}
+            <button class="conversation" data-kind="group" data-id="{{ group.id }}" data-name="{{ group.name }}" data-pinned="true" data-muted="{{ 'true' if pref and pref.is_muted else 'false' }}">
+              <span class="avatar group-avatar">#</span>
+              <span class="conversation-name">{{ group.name }}</span>
+              <span class="pin-badge" title="Pinned">📌</span>
+              <span class="mute-indicator" id="mute-group-{{ group.id }}" {% if not pref or not pref.is_muted %}hidden{% endif %} title="Muted">🔇</span>
+              <span class="unread-badge" id="unread-group-{{ group.id }}" {% if unread <= 0 %}hidden{% endif %}>{{ unread if unread < 100 else '99+' }}</span>
+              <span class="conv-menu-trigger" data-kind="group" data-id="{{ group.id }}" title="Conversation options">⋮</span>
+            </button>
+          {% endfor %}
+        </nav>
+      </div>
+
+      <div class="section-heading"><span>DIRECT MESSAGES</span></div>
+      <nav id="user-list">
+        {% for user in users %}
+        {% set pref = pref_map.get(('user', user.id)) %}
+        {% set unread = unread_counts.get(('user', user.id), 0) %}
+        <button class="conversation" data-kind="user" data-id="{{ user.id }}" data-name="{{ user.username }}" data-display-name="{{ user.display_name or user.username }}" data-pinned="false" data-muted="{{ 'true' if pref and pref.is_muted else 'false' }}">
+          <span class="avatar user-avatar" data-user-id="{{ user.id }}">
+            {% if user.profile_picture %}
+              <img src="{{ url_for('get_user_avatar', user_id=user.id) }}" alt="{{ user.username }}" class="avatar-img">
+            {% else %}
+              {{ (user.display_name or user.username)[0]|upper }}
+            {% endif %}
+          </span>
+          <span class="conversation-name">{{ user.display_name or user.username }}</span>
+          <span class="mute-indicator" id="mute-user-{{ user.id }}" {% if not pref or not pref.is_muted %}hidden{% endif %} title="Muted">🔇</span>
+          <span class="unread-badge" id="unread-user-{{ user.id }}" {% if unread <= 0 %}hidden{% endif %}>{{ unread if unread < 100 else '99+' }}</span>
+          <span class="presence" id="presence-{{ user.id }}">○</span>
+          <span class="conv-menu-trigger" data-kind="user" data-id="{{ user.id }}" title="Conversation options">⋮</span>
+        </button>
+        {% else %}<p class="empty-list">No other users yet. Create another account in a second browser to test chat.</p>
+        {% endfor %}
+      </nav>
+      <div class="section-heading group-heading"><span>GROUPS</span><button id="new-group" class="add-button"
+          title="Create group">+</button></div>
+      <nav id="group-list">
+        {% for group in groups %}
+        {% set pref = pref_map.get(('group', group.id)) %}
+        {% set unread = unread_counts.get(('group', group.id), 0) %}
+        <button class="conversation" data-kind="group" data-id="{{ group.id }}" data-name="{{ group.name }}" data-pinned="false" data-muted="{{ 'true' if pref and pref.is_muted else 'false' }}">
+          <span class="avatar group-avatar">#</span>
+          <span class="conversation-name">{{ group.name }}</span>
+          <span class="mute-indicator" id="mute-group-{{ group.id }}" {% if not pref or not pref.is_muted %}hidden{% endif %} title="Muted">🔇</span>
+          <span class="unread-badge" id="unread-group-{{ group.id }}" {% if unread <= 0 %}hidden{% endif %}>{{ unread if unread < 100 else '99+' }}</span>
+          <span class="conv-menu-trigger" data-kind="group" data-id="{{ group.id }}" title="Conversation options">⋮</span>
+        </button>
+        {% else %}<p class="empty-list">No groups yet.</p>{% endfor %}
+      </nav>
+
+      <!-- Archived Conversations -->
+      <div id="archived-section" class="archived-section">
+        <button type="button" id="toggle-archived-btn" class="toggle-archived-btn">
+          <span class="archived-icon">📦</span>
+          <span>Archived (<span id="archived-count">{{ (archived_users|length) + (archived_groups|length) }}</span>)</span>
+          <span class="toggle-arrow" id="archived-arrow">›</span>
+        </button>
+        <nav id="archived-list" class="archived-list" hidden>
+          {% for user in archived_users %}
+            {% set pref = pref_map.get(('user', user.id)) %}
+            {% set unread = unread_counts.get(('user', user.id), 0) %}
+            <button class="conversation" data-kind="user" data-id="{{ user.id }}" data-name="{{ user.username }}" data-display-name="{{ user.display_name or user.username }}" data-archived="true" data-muted="{{ 'true' if pref and pref.is_muted else 'false' }}">
+              <span class="avatar user-avatar" data-user-id="{{ user.id }}">
+                {% if user.profile_picture %}
+                  <img src="{{ url_for('get_user_avatar', user_id=user.id) }}" alt="{{ user.username }}" class="avatar-img">
+                {% else %}
+                  {{ (user.display_name or user.username)[0]|upper }}
+                {% endif %}
+              </span>
+              <span class="conversation-name">{{ user.display_name or user.username }}</span>
+              <span class="mute-indicator" id="mute-user-{{ user.id }}" {% if not pref or not pref.is_muted %}hidden{% endif %} title="Muted">🔇</span>
+              <span class="unread-badge" id="unread-user-{{ user.id }}" {% if unread <= 0 %}hidden{% endif %}>{{ unread if unread < 100 else '99+' }}</span>
+              <span class="presence" id="presence-{{ user.id }}">○</span>
+              <span class="conv-menu-trigger" data-kind="user" data-id="{{ user.id }}" title="Conversation options">⋮</span>
+            </button>
+          {% endfor %}
+          {% for group in archived_groups %}
+            {% set pref = pref_map.get(('group', group.id)) %}
+            {% set unread = unread_counts.get(('group', group.id), 0) %}
+            <button class="conversation" data-kind="group" data-id="{{ group.id }}" data-name="{{ group.name }}" data-archived="true" data-muted="{{ 'true' if pref and pref.is_muted else 'false' }}">
+              <span class="avatar group-avatar">#</span>
+              <span class="conversation-name">{{ group.name }}</span>
+              <span class="mute-indicator" id="mute-group-{{ group.id }}" {% if not pref or not pref.is_muted %}hidden{% endif %} title="Muted">🔇</span>
+              <span class="unread-badge" id="unread-group-{{ group.id }}" {% if unread <= 0 %}hidden{% endif %}>{{ unread if unread < 100 else '99+' }}</span>
+              <span class="conv-menu-trigger" data-kind="group" data-id="{{ group.id }}" title="Conversation options">⋮</span>
+            </button>
+          {% endfor %}
+        </nav>
+        </div>
+      </div>
+      <div class="sidebar-footer">Real-time conversations, made simple.</div>
+    </aside>
+
+    
+<main class="main-panel">
+
+    <!-- Chat Header -->
+    <header class="chat-header">
+        <div id="header-avatar" class="avatar header-avatar clickable-header-avatar" title="View profile">✦</div>
+
+        <div class="header-info clickable-header-info" id="chat-header-info" title="View profile">
+            <h2 id="chat-title">Choose a conversation</h2>
+            <p id="chat-subtitle">
+                Select a person or group to start chatting
+            </p>
+        </div>
+
+        <button
+            type="button"
+            id="group-info-button"
+            class="icon-button"
+            title="Group members"
+            hidden
+        >
+            <span>👥</span> Members
+        </button>
+
+        <span class="secure-label">● LIVE</span>
+    </header>
+
+    <!-- Typing Indicator -->
+    <div id="typing-indicator" class="typing-indicator" hidden>
+        <span id="typing-text"></span>
+        <span class="typing-dots">● ● ●</span>
+    </div>
+
+    <!-- Messages -->
+    <section id="messages" class="messages">
+        <div class="welcome">
+            <div class="welcome-icon">✉</div>
+            <h2>Your conversations belong here</h2>
+            <p>
+                Choose a contact on the left, or create a group
+                to get started.
+            </p>
+        </div>
+    </section>
+
+    <!-- Reply Preview Bar -->
+    <div id="reply-preview-bar" class="composer-banner" hidden>
+        <div class="composer-banner-content">
+            <div class="composer-banner-title">
+                <span>Replying to </span><strong id="reply-target-sender"></strong>
+            </div>
+            <div id="reply-target-text" class="composer-banner-text"></div>
+        </div>
+        <button type="button" id="cancel-reply-btn" class="icon-button banner-close-btn" title="Cancel reply">×</button>
+    </div>
+
+    <!-- Edit Preview Bar -->
+    <div id="edit-preview-bar" class="composer-banner edit-banner" hidden>
+        <div class="composer-banner-content">
+            <div class="composer-banner-title">
+                <span>Editing message</span>
+            </div>
+            <div id="edit-target-text" class="composer-banner-text"></div>
+        </div>
+        <button type="button" id="cancel-edit-btn" class="icon-button banner-close-btn" title="Cancel edit">×</button>
+    </div>
+
+    <!-- Selected Files Preview Bar -->
+    <div id="file-preview-bar" class="composer-banner file-banner" hidden>
+        <div class="composer-banner-content">
+            <div class="composer-banner-title">
+                <span>Attachments (<span id="file-count">0</span>)</span>
+            </div>
+            <div id="file-chips-container" class="file-chips-container"></div>
+        </div>
+        <button type="button" id="cancel-files-btn" class="icon-button banner-close-btn" title="Remove all attachments">×</button>
+    </div>
+
+    <!-- Message Input -->
+    <form id="message-form" class="composer">
+        <button
+            type="button"
+            id="attach-button"
+            class="icon-button attach-button"
+            title="Attach files (Max 10 MB each)"
+            disabled
+        >
+            📎
+        </button>
+        <input
+            type="file"
+            id="file-input"
+            multiple
+            hidden
+            accept=".jpg,.jpeg,.png,.gif,.webp,.pdf,.doc,.docx,.txt,.xls,.xlsx,.ppt,.pptx"
+        >
+
+        <input
+            id="message-input"
+            maxlength="4000"
+            placeholder="Write a message..."
+            autocomplete="off"
+            disabled
+        >
+
+        <button
+            class="send-button"
+            type="submit"
+            disabled
+            id="send-button"
+        >
+            Send <span>➤</span>
+        </button>
+    </form>
+
+    <div id="toast" class="toast" role="status"></div>
+
+</main>
+
+  </div>
+
+  <dialog id="group-dialog" class="group-dialog">
+    <form id="group-form">
+      <div class="dialog-heading">
+        <h2>Create a group</h2><button type="button" id="close-dialog" class="icon-button">×</button>
+      </div>
+      <label for="group-name">Group name</label><input id="group-name" maxlength="80" required
+        placeholder="e.g. Project team">
+      <p class="muted">Choose members</p>
+      <div class="member-options">
+        {% for user in users %}<label class="member-option"><input type="checkbox" value="{{ user.id }}"> {{
+          user.username }}</label>{% endfor %}
+      </div>
+      <button class="primary full" type="submit">Create group</button>
+    </form>
+  </dialog>
+
+<!-- Group Members Dialog -->
+<dialog id="members-dialog" class="group-dialog">
+  <div class="dialog-heading">
+    <h2>Group Information</h2>
+    <button type="button" id="close-members-dialog"
+            class="icon-button">×</button>
+  </div>
+
+  <!-- Group Information Section -->
+  <div class="group-info-card">
+    <div class="group-name-row">
+      <div class="group-name-title-area">
+        <span class="group-info-label">GROUP NAME</span>
+        <h3 id="group-name-display" class="group-name-text">Loading...</h3>
+      </div>
+      <button type="button" id="edit-group-name-btn" class="secondary-btn" title="Edit Group Name" hidden>Edit Name</button>
+    </div>
+
+    <!-- Inline rename form (hidden by default) -->
+    <form id="group-rename-form" class="group-rename-form" hidden>
+      <input type="text" id="rename-group-input" maxlength="80" placeholder="New group name" required>
+      <div class="rename-actions">
+        <button type="submit" id="save-group-name-btn" class="primary compact-btn">Save</button>
+        <button type="button" id="cancel-group-name-btn" class="secondary-btn compact-btn">Cancel</button>
+      </div>
+    </form>
+
+    <div class="group-meta-stats">
+      <div class="meta-item">
+        <span class="meta-label">Total Members:</span>
+        <strong id="group-member-count">0</strong>
+      </div>
+      <div class="meta-item">
+        <span class="meta-label">Admins:</span>
+        <strong id="group-admins-display">...</strong>
+      </div>
+      <div class="meta-item">
+        <span class="meta-label">Your Role:</span>
+        <span id="user-role-badge" class="badge">Member</span>
+      </div>
+    </div>
+  </div>
+
+  <h3>Current Members</h3>
+  <div id="current-members" class="member-options">
+    Loading members...
+  </div>
+
+  <!-- Admin-only Add Members Section -->
+  <div id="add-member-section" hidden>
+    <hr>
+    <h3>Add New Members</h3>
+    <div id="available-members" class="member-options">
+      Loading users...
+    </div>
+
+    <button type="button" id="add-members-button"
+            class="primary full">
+      Add Selected Members
+    </button>
+  </div>
+
+  <!-- Leave Group Section -->
+  <div id="leave-group-section" class="leave-group-section">
+    <hr>
+    <button type="button" id="leave-group-button" class="danger-outline-button">
+      Leave Group
+    </button>
+  </div>
+</dialog>
+
+  <!-- Image Preview Lightbox Dialog -->
+  <dialog id="lightbox-dialog" class="lightbox-dialog">
+    <div class="lightbox-content">
+      <div class="lightbox-header">
+        <span id="lightbox-filename" class="lightbox-filename">Image Preview</span>
+        <div class="lightbox-actions">
+          <a id="lightbox-download-link" href="#" class="lightbox-action-btn" title="Download image" download>⬇️</a>
+          <button type="button" id="close-lightbox" class="lightbox-action-btn" title="Close (Esc)">×</button>
+        </div>
+      </div>
+      <div class="lightbox-body">
+        <img id="lightbox-img" src="" alt="Image preview">
+      </div>
+    </div>
+  </dialog>
+
+  <!-- User Profile Popup Dialog -->
+  <dialog id="profile-popup-dialog" class="profile-dialog">
+    <div class="profile-popup-card">
+      <div class="dialog-heading">
+        <h2>User Profile</h2>
+        <button type="button" id="close-profile-popup" class="icon-button">×</button>
+      </div>
+      <div class="profile-popup-header">
+        <div class="profile-popup-avatar-wrapper">
+          <div id="popup-avatar" class="avatar popup-avatar">U</div>
+          <span id="popup-presence-dot" class="popup-presence-dot"></span>
+        </div>
+        <div class="profile-popup-titles">
+          <h3 id="popup-display-name" class="popup-display-name">Username</h3>
+          <span id="popup-username" class="popup-username">@username</span>
+          <div id="popup-presence-text" class="popup-presence-text">Offline</div>
+        </div>
+      </div>
+
+      <div class="profile-popup-body">
+        <div class="profile-field-group">
+          <span class="profile-field-label">STATUS</span>
+          <div id="popup-status" class="popup-status-badge">Available</div>
+        </div>
+
+        <div class="profile-field-group">
+          <span class="profile-field-label">ABOUT</span>
+          <p id="popup-about" class="popup-about-text">No bio provided yet.</p>
+        </div>
+
+        <div class="profile-field-group">
+          <span class="profile-field-label">LAST SEEN</span>
+          <p id="popup-last-seen" class="popup-meta-text">Recently</p>
+        </div>
+      </div>
+
+      <div class="profile-popup-actions">
+        <button type="button" id="popup-edit-btn" class="primary full" hidden>Edit Profile</button>
+        <button type="button" id="popup-message-btn" class="primary full" hidden>Send Message</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Profile Settings Dialog -->
+  <dialog id="profile-settings-dialog" class="profile-settings-dialog">
+    <div class="settings-card">
+      <div class="dialog-heading">
+        <h2>Profile Settings</h2>
+        <button type="button" id="close-profile-settings" class="icon-button">×</button>
+      </div>
+
+      <div class="settings-tabs">
+        <button type="button" class="tab-btn active" data-tab="tab-profile">Profile Info</button>
+        <button type="button" class="tab-btn" data-tab="tab-avatar">Profile Picture</button>
+        <button type="button" class="tab-btn" data-tab="tab-security">Password</button>
+        <button type="button" class="tab-btn" data-tab="tab-notifications">Notifications</button>
+      </div>
+
+      <!-- Tab 1: Profile Info -->
+      <div id="tab-profile" class="settings-tab-panel active">
+        <form id="edit-profile-form">
+          <label for="profile-display-name">Display Name (Max 50 characters)</label>
+          <input type="text" id="profile-display-name" maxlength="50" placeholder="Your display name">
+
+          <label for="profile-status-message">Custom Status (Max 100 characters)</label>
+          <input type="text" id="profile-status-message" maxlength="100" placeholder="e.g. Busy, At work, Studying...">
+          <div class="status-preset-chips">
+            <button type="button" class="status-chip" data-status="Available">Available</button>
+            <button type="button" class="status-chip" data-status="Busy">Busy</button>
+            <button type="button" class="status-chip" data-status="At work">At work</button>
+            <button type="button" class="status-chip" data-status="Studying">Studying</button>
+            <button type="button" class="status-chip" data-status="Away">Away</button>
+            <button type="button" class="status-chip status-chip-clear" data-status="">Clear</button>
+          </div>
+
+          <label for="profile-about">About / Bio (Max 250 characters)</label>
+          <textarea id="profile-about" maxlength="250" rows="3" placeholder="Tell something about yourself..."></textarea>
+
+          <div class="form-actions">
+            <button type="submit" class="primary" id="save-profile-btn">Save Changes</button>
+            <button type="button" class="secondary-btn" id="cancel-profile-btn">Cancel</button>
+          </div>
+        </form>
+      </div>
+
+      <!-- Tab 2: Profile Picture -->
+      <div id="tab-avatar" class="settings-tab-panel">
+        <div class="avatar-management-section">
+          <div class="avatar-preview-container">
+            <div id="settings-avatar-preview" class="avatar large-preview-avatar">U</div>
+          </div>
+          <div class="avatar-actions">
+            <label for="avatar-file-input" class="primary file-upload-btn">
+              Choose New Picture
+            </label>
+            <input type="file" id="avatar-file-input" accept=".jpg,.jpeg,.png,.webp" hidden>
+            <button type="button" id="remove-avatar-btn" class="danger-outline-button">Remove Picture</button>
+          </div>
+          <p class="muted">Supported: JPG, JPEG, PNG, WEBP (Max 5 MB)</p>
+        </div>
+      </div>
+
+      <!-- Tab 3: Security & Password -->
+      <div id="tab-security" class="settings-tab-panel">
+        <form id="change-password-form">
+          <label for="current-password">Current Password</label>
+          <input type="password" id="current-password" required placeholder="Enter current password">
+
+          <label for="new-password">New Password (Min 8 characters)</label>
+          <input type="password" id="new-password" minlength="8" required placeholder="Enter new password">
+
+          <label for="confirm-password">Confirm New Password</label>
+          <input type="password" id="confirm-password" minlength="8" required placeholder="Confirm new password">
+
+          <div class="form-actions">
+            <button type="submit" class="primary" id="save-password-btn">Change Password</button>
+          </div>
+        </form>
+      </div>
+
+      <!-- Tab 4: Notification Preferences -->
+      <div id="tab-notifications" class="settings-tab-panel">
+        <form id="notification-preferences-form">
+          <div class="pref-option-row">
+            <div class="pref-option-text">
+              <strong>Browser Notifications</strong>
+              <small>Show desktop alerts when new messages arrive</small>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="pref-browser-notifications" {% if notif_pref and notif_pref.browser_notifications_enabled %}checked{% endif %}>
+              <span class="slider round"></span>
+            </label>
+          </div>
+
+          <div class="pref-option-row">
+            <div class="pref-option-text">
+              <strong>Notification Sound</strong>
+              <small>Play audio chime on incoming messages</small>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="pref-sound-notifications" {% if notif_pref and notif_pref.sound_enabled %}checked{% endif %}>
+              <span class="slider round"></span>
+            </label>
+          </div>
+
+          <div class="pref-option-row">
+            <div class="pref-option-text">
+              <strong>Mute All Notifications</strong>
+              <small>Silence all incoming notification sounds and alerts</small>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="pref-mute-all" {% if notif_pref and notif_pref.mute_all %}checked{% endif %}>
+              <span class="slider round"></span>
+            </label>
+          </div>
+
+          <div class="pref-option-row">
+            <div class="pref-option-text">
+              <strong>Message Preview</strong>
+              <small>Show sender and preview snippet in notifications</small>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="pref-show-preview" {% if not notif_pref or notif_pref.show_message_preview %}checked{% endif %}>
+              <span class="slider round"></span>
+            </label>
+          </div>
+
+          <div class="form-actions" style="margin-top: 1.5rem;">
+            <button type="button" class="secondary-btn" id="test-notification-sound-btn">🔔 Test Sound</button>
+            <button type="button" class="secondary-btn" id="request-browser-notif-btn">Enable Desktop Alerts</button>
+            <button type="submit" class="primary" id="save-notif-pref-btn">Save Preferences</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Context Menu for Conversations -->
+  <div id="conv-context-menu" class="conv-context-menu" hidden>
+    <button type="button" class="context-item" id="ctx-pin-btn">📌 <span id="ctx-pin-label">Pin conversation</span></button>
+    <button type="button" class="context-item" id="ctx-mute-btn">🔇 <span id="ctx-mute-label">Mute notifications</span></button>
+    <button type="button" class="context-item" id="ctx-archive-btn">📦 <span id="ctx-archive-label">Archive conversation</span></button>
+    <button type="button" class="context-item" id="ctx-mark-read-btn">✓ Mark as read</button>
+  </div>
+
+  <!-- Notification Audio Chime -->
+  <audio id="notification-sound" src="{{ url_for('static', filename='sounds/notification.wav') }}" preload="auto"></audio>
+
+  <script src="{{ url_for('static', filename='js/chat.js') }}"></script>
+</body>
+
+</html>
